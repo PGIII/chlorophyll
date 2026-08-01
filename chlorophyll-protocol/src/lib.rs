@@ -7,7 +7,11 @@ pub mod temperature;
 pub mod humidity;
 pub mod light;
 
-use crate::{humidity::RelativeHumidity, light::Lux, temperature::Celsius};
+use crate::{
+    humidity::RelativeHumidity,
+    light::{Lux, SpectralChannel},
+    temperature::Celsius,
+};
 pub use postcard;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +20,9 @@ pub enum DataType {
     Temperature(Celsius),
     RelativeHumidity(RelativeHumidity),
     Light(Lux),
+    LightFull(SpectralChannel),
+    LightInfrared(SpectralChannel),
+    LightVisible(SpectralChannel),
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]

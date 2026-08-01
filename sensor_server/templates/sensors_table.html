@@ -5,6 +5,9 @@
             <th>Temp</th>
             <th>Humidity</th>
             <th>Light</th>
+            <th>Full</th>
+            <th>IR</th>
+            <th>Visible</th>
             <th>Last seen</th>
         </tr>
     </thead>
@@ -30,10 +33,28 @@
                 {% when None %}&mdash;
                 {% endmatch %}
             </td>
+            <td>
+                {% match row.light_full %}
+                {% when Some with (l) %}{{ l|fmt("{:.0}") }} counts
+                {% when None %}&mdash;
+                {% endmatch %}
+            </td>
+            <td>
+                {% match row.light_infrared %}
+                {% when Some with (l) %}{{ l|fmt("{:.0}") }} counts
+                {% when None %}&mdash;
+                {% endmatch %}
+            </td>
+            <td>
+                {% match row.light_visible %}
+                {% when Some with (l) %}{{ l|fmt("{:.0}") }} counts
+                {% when None %}&mdash;
+                {% endmatch %}
+            </td>
             <td class="muted">{{ row.age }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="5" class="muted">No sensors seen yet.</td></tr>
+        <tr><td colspan="8" class="muted">No sensors seen yet.</td></tr>
         {% endfor %}
     </tbody>
 </table>

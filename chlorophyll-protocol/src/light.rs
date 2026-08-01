@@ -10,6 +10,11 @@ pub struct Lux {
     value: f32,
 }
 
+#[derive(Serialize, Deserialize, Debug, PartialEq, PartialOrd, Clone, Copy)]
+pub struct SpectralChannel {
+    counts: f32,
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq, PartialOrd, Clone)]
 pub struct FootCandle {
     value: f32,
@@ -19,6 +24,18 @@ impl Lux {
     #[must_use] 
     pub fn new(value: f32) -> Self {
         Self { value }
+    }
+}
+
+impl SpectralChannel {
+    #[must_use]
+    pub fn new(counts: f32) -> Self {
+        Self { counts }
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> f32 {
+        self.counts
     }
 }
 
@@ -64,6 +81,32 @@ impl core::ops::Add for Lux {
 impl core::ops::Div<usize> for Lux {
     type Output = Lux;
     fn div(self, rhs: usize) -> Lux { Lux { value: self.value / rhs as f32 } }
+}
+
+impl Default for SpectralChannel {
+    fn default() -> Self {
+        Self { counts: 0.0 }
+    }
+}
+
+impl core::ops::Add for SpectralChannel {
+    type Output = SpectralChannel;
+
+    fn add(self, rhs: SpectralChannel) -> SpectralChannel {
+        SpectralChannel {
+            counts: self.counts + rhs.counts,
+        }
+    }
+}
+
+impl core::ops::Div<usize> for SpectralChannel {
+    type Output = SpectralChannel;
+
+    fn div(self, rhs: usize) -> SpectralChannel {
+        SpectralChannel {
+            counts: self.counts / rhs as f32,
+        }
+    }
 }
 
 impl From<FootCandle> for Lux {

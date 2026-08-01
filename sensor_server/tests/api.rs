@@ -40,6 +40,15 @@ async fn test_state() -> (AppState, TempDb) {
     db.insert_reading(&Reading { sensor_id: 1, kind: ReadingKind::Light, value: 123.0, at: now })
         .await
         .unwrap();
+    db.insert_reading(&Reading { sensor_id: 1, kind: ReadingKind::LightFull, value: 400.0, at: now })
+        .await
+        .unwrap();
+    db.insert_reading(&Reading { sensor_id: 1, kind: ReadingKind::LightInfrared, value: 150.0, at: now })
+        .await
+        .unwrap();
+    db.insert_reading(&Reading { sensor_id: 1, kind: ReadingKind::LightVisible, value: 250.0, at: now })
+        .await
+        .unwrap();
 
     // Use a non-default multicast port so this never collides with a real
     // chlorophyll network running on the dev machine; if the join fails the
@@ -76,6 +85,21 @@ async fn api_sensors_returns_json_array() {
 }
 
 #[tokio::test]
+async fn api_metrics_lists_spectral_channels() {
+    let (state, _db) = test_state().await;
+    let router = sensor_server::router().with_state(state);
+
+    let response = router.oneshot(Request::builder().uri("/api/metrics").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = body_string(response).await;
+    let metrics: Vec<String> = serde_json::from_str(&body).unwrap();
+    assert!(metrics.iter().any(|metric| metric == "light_full"));
+    assert!(metrics.iter().any(|metric| metric == "light_infrared"));
+    assert!(metrics.iter().any(|metric| metric == "light_visible"));
+}
+
+#[tokio::test]
 async fn api_sensors_history_since_zero_returns_seeded_readings() {
     let (state, _db) = test_state().await;
     let router = sensor_server::router().with_state(state);
@@ -89,12 +113,15 @@ async fn api_sensors_history_since_zero_returns_seeded_readings() {
     let body = body_string(response).await;
     let series: serde_json::Value = serde_json::from_str(&body).unwrap();
     let series = series.as_array().unwrap();
-    assert_eq!(series.len(), 3, "expected one series per metric: {body}");
+    assert_eq!(series.len(), 6, "expected one series per metric: {body}");
 
     let metrics: Vec<&str> = series.iter().map(|s| s["metric"].as_str().unwrap()).collect();
     assert!(metrics.contains(&"temperature"));
     assert!(metrics.contains(&"humidity"));
     assert!(metrics.contains(&"light"));
+    assert!(metrics.contains(&"light_full"));
+    assert!(metrics.contains(&"light_infrared"));
+    assert!(metrics.contains(&"light_visible"));
 }
 
 #[tokio::test]

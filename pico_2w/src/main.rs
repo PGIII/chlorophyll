@@ -168,25 +168,36 @@ async fn i2c1_sensor_task(i2c_bus: &'static I2c1Bus, tx: SensorDataSender) {
                 warn!("Light sensor I2C error reading channel data");
                 None
             }
-            Ok((ch0, ch1)) => match tsl2591.calculate_lux(ch0, ch1) {
-                Ok(lux) => Some(light::Lux::new(lux)),
-                Err(tsl2591_eh_driver::Error::SignalOverflow()) => {
-                    warn!("Light sensor saturated (signal overflow)");
-                    None
+            Ok((ch0, ch1)) => {
+                tx.send(DataType::LightFull(light::SpectralChannel::new(ch0 as f32)))
+                    .await;
+                tx.send(DataType::LightInfrared(light::SpectralChannel::new(ch1 as f32)))
+                    .await;
+                tx.send(DataType::LightVisible(light::SpectralChannel::new(
+                    ch0.saturating_sub(ch1) as f32,
+                )))
+                .await;
+
+                match tsl2591.calculate_lux(ch0, ch1) {
+                    Ok(lux) => Some(light::Lux::new(lux)),
+                    Err(tsl2591_eh_driver::Error::SignalOverflow()) => {
+                        warn!("Light sensor saturated (signal overflow)");
+                        None
+                    }
+                    Err(tsl2591_eh_driver::Error::InfraredOverflow()) => {
+                        warn!("Light sensor infrared overflow");
+                        None
+                    }
+                    Err(tsl2591_eh_driver::Error::IdMismatch(id)) => {
+                        warn!("Light sensor ID mismatch: {}", id);
+                        None
+                    }
+                    Err(tsl2591_eh_driver::Error::I2cError(_)) => {
+                        warn!("Light sensor I2C error during lux calculation");
+                        None
+                    }
                 }
-                Err(tsl2591_eh_driver::Error::InfraredOverflow()) => {
-                    warn!("Light sensor infrared overflow");
-                    None
-                }
-                Err(tsl2591_eh_driver::Error::IdMismatch(id)) => {
-                    warn!("Light sensor ID mismatch: {}", id);
-                    None
-                }
-                Err(tsl2591_eh_driver::Error::I2cError(_)) => {
-                    warn!("Light sensor I2C error during lux calculation");
-                    None
-                }
-            },
+            }
         };
         if let Some(lux_value) = lux_value {
             tx.send(DataType::Light(lux_value)).await;
@@ -376,6 +387,9 @@ async fn run_display<SPI, DC, BSY, RST>(
                 DataType::Temperature(celsius) => temperature.push(celsius),
                 DataType::RelativeHumidity(relative_humidity) => humidity.push(relative_humidity),
                 DataType::Light(in_lux) => lux.push(in_lux),
+                DataType::LightFull(_)
+                | DataType::LightInfrared(_)
+                | DataType::LightVisible(_) => {},
             }
         }
 

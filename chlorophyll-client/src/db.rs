@@ -247,6 +247,9 @@ fn parse_kind(data_type: &str) -> anyhow::Result<ReadingKind> {
         "temperature" => Ok(ReadingKind::Temperature),
         "humidity" => Ok(ReadingKind::Humidity),
         "light" => Ok(ReadingKind::Light),
+        "light_full" => Ok(ReadingKind::LightFull),
+        "light_infrared" => Ok(ReadingKind::LightInfrared),
+        "light_visible" => Ok(ReadingKind::LightVisible),
         other => Err(anyhow::anyhow!("unknown data_type: {other}")),
     }
 }

@@ -28,6 +28,9 @@ pub struct SensorSummary {
     pub temperature: Option<f32>,
     pub humidity: Option<f32>,
     pub light: Option<f32>,
+    pub light_full: Option<f32>,
+    pub light_infrared: Option<f32>,
+    pub light_visible: Option<f32>,
 }
 
 impl From<DeviceInfo> for SensorSummary {
@@ -39,6 +42,9 @@ impl From<DeviceInfo> for SensorSummary {
             temperature: device.temperature,
             humidity: device.humidity,
             light: device.light,
+            light_full: device.light_full,
+            light_infrared: device.light_infrared,
+            light_visible: device.light_visible,
         }
     }
 }
@@ -205,6 +211,9 @@ async fn metrics() -> Json<Vec<&'static str>> {
         ReadingKind::Temperature.as_str(),
         ReadingKind::Humidity.as_str(),
         ReadingKind::Light.as_str(),
+        ReadingKind::LightFull.as_str(),
+        ReadingKind::LightInfrared.as_str(),
+        ReadingKind::LightVisible.as_str(),
     ])
 }
 

@@ -5,6 +5,9 @@ pub enum ReadingKind {
     Temperature,
     Humidity,
     Light,
+    LightFull,
+    LightInfrared,
+    LightVisible,
 }
 
 impl ReadingKind {
@@ -14,6 +17,9 @@ impl ReadingKind {
             ReadingKind::Temperature => "temperature",
             ReadingKind::Humidity => "humidity",
             ReadingKind::Light => "light",
+            ReadingKind::LightFull => "light_full",
+            ReadingKind::LightInfrared => "light_infrared",
+            ReadingKind::LightVisible => "light_visible",
         }
     }
 }
@@ -34,4 +40,7 @@ pub struct DeviceInfo {
     pub temperature: Option<f32>,
     pub humidity: Option<f32>,
     pub light: Option<f32>,
+    pub light_full: Option<f32>,
+    pub light_infrared: Option<f32>,
+    pub light_visible: Option<f32>,
 }

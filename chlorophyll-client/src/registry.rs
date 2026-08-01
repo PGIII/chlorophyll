@@ -52,11 +52,17 @@ pub fn dispatch(registry: &mut Registry, packet: &Packet, now: DateTime<Utc>) ->
                 DataType::Temperature(t) => (ReadingKind::Temperature, t.get_as_c()),
                 DataType::RelativeHumidity(h) => (ReadingKind::Humidity, h.percent()),
                 DataType::Light(l) => (ReadingKind::Light, l.get_as_lux()),
+                DataType::LightFull(c) => (ReadingKind::LightFull, c.counts()),
+                DataType::LightInfrared(c) => (ReadingKind::LightInfrared, c.counts()),
+                DataType::LightVisible(c) => (ReadingKind::LightVisible, c.counts()),
             };
             match kind {
                 ReadingKind::Temperature => device.temperature = Some(value),
                 ReadingKind::Humidity => device.humidity = Some(value),
                 ReadingKind::Light => device.light = Some(value),
+                ReadingKind::LightFull => device.light_full = Some(value),
+                ReadingKind::LightInfrared => device.light_infrared = Some(value),
+                ReadingKind::LightVisible => device.light_visible = Some(value),
             }
             Some(Reading {
                 sensor_id: id,
@@ -73,7 +79,7 @@ pub fn dispatch(registry: &mut Registry, packet: &Packet, now: DateTime<Utc>) ->
 mod tests {
     use super::*;
     use chlorophyll_protocol::humidity::RelativeHumidity;
-    use chlorophyll_protocol::light::Lux;
+    use chlorophyll_protocol::light::{Lux, SpectralChannel};
     use chlorophyll_protocol::postcard::{from_bytes, to_allocvec};
     use chlorophyll_protocol::temperature::Celsius;
 
@@ -117,6 +123,24 @@ mod tests {
         );
         dispatch(&mut registry, &light, now);
 
+        let light_full = Packet::new(
+            PacketCommand::DataReading(DataType::LightFull(SpectralChannel::new(400.0))),
+            7,
+        );
+        dispatch(&mut registry, &light_full, now);
+
+        let light_infrared = Packet::new(
+            PacketCommand::DataReading(DataType::LightInfrared(SpectralChannel::new(150.0))),
+            7,
+        );
+        dispatch(&mut registry, &light_infrared, now);
+
+        let light_visible = Packet::new(
+            PacketCommand::DataReading(DataType::LightVisible(SpectralChannel::new(250.0))),
+            7,
+        );
+        dispatch(&mut registry, &light_visible, now);
+
         let devices = registry.devices();
         assert_eq!(devices.len(), 1);
         let device = &devices[0];
@@ -125,6 +149,9 @@ mod tests {
         assert_eq!(device.temperature, Some(22.0));
         assert_eq!(device.humidity, Some(55.0));
         assert_eq!(device.light, Some(123.0));
+        assert_eq!(device.light_full, Some(400.0));
+        assert_eq!(device.light_infrared, Some(150.0));
+        assert_eq!(device.light_visible, Some(250.0));
         assert_eq!(device.last_seen, Some(now));
     }
 
