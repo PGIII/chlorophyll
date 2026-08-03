@@ -313,6 +313,20 @@ async fn network_task(stack: Stack<'static>, rx: SensorDataReceiver, _shared_sta
     }
 }
 
+/// Counts-per-lux for the TSL2591 at its default 200ms integration / MED (25x) gain —
+/// `(integration_ms * gain) / 408`, matching `tsl2591_eh_driver::calculate_lux`'s internal
+/// `cpl`. The driver never exposes the configured gain/integration time (no public getters),
+/// and this firmware never calls `set_gain`/`set_timing`, so the defaults are hardcoded here;
+/// if that ever changes, this constant needs to change with it.
+const TSL2591_COUNTS_PER_LUX: f32 = (200.0 * 25.0) / 408.0;
+
+/// Converts a raw visible-channel count (full − infrared) to an approximate lux value,
+/// using the sensor's own gain/integration calibration but without the driver's extra
+/// IR-rejection multiplier — good enough for a human-readable display value.
+fn visible_counts_to_lux(counts: f32) -> f32 {
+    counts / TSL2591_COUNTS_PER_LUX
+}
+
 struct Averager<T> {
     sum: T,
     count: usize,
@@ -386,10 +400,12 @@ async fn run_display<SPI, DC, BSY, RST>(
             match reading {
                 DataType::Temperature(celsius) => temperature.push(celsius),
                 DataType::RelativeHumidity(relative_humidity) => humidity.push(relative_humidity),
-                DataType::Light(in_lux) => lux.push(in_lux),
-                DataType::LightFull(_)
-                | DataType::LightInfrared(_)
-                | DataType::LightVisible(_) => {},
+                // The display shows the visible-spectrum reading (more relevant to plants
+                // than the standard full+IR-rejected lux), not the raw `Light` value.
+                DataType::LightVisible(channel) => {
+                    lux.push(light::Lux::new(visible_counts_to_lux(channel.counts())));
+                }
+                DataType::Light(_) | DataType::LightFull(_) | DataType::LightInfrared(_) => {}
             }
         }
 
