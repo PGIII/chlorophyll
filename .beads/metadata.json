@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "chlorophyll",
+  "project_id": "999704e2-68ce-4c1c-92c9-5b20ef2c2b30"
+}
