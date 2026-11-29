@@ -10,14 +10,21 @@ Or for code that is particularly hard to read or complex.
 
 Add any files created intermediately (e.g. `.db` files, build artifacts) to `.gitignore`. Prefer glob patterns when possible.
 
-# Task context
+# Task tracking
 
-New tasks/features are tracked in Linear (team "Preston Garrison", project "chlorophyll").
-Check there for the originating issue before starting work not otherwise scoped in chat.
-Post the implementation plan as a comment (or the description) on the relevant issue before
-or as you start coding, and move it to "In Progress".
-If you do work that isn't already tracked as an issue, create one for it (even retroactively),
-so Linear stays a complete record of what's been done and why.
+Linear holds the *what* and *why*; beads holds the *how*.
+
+* **Linear** (team "Preston Garrison", project "chlorophyll"): features, bugs and ideas, written for a human.
+  Find the originating issue before starting work not otherwise scoped in chat.
+  Post the implementation plan as a comment (or the description) and move the issue to "In Progress".
+  Give untracked work an issue, even retroactively, so Linear stays a complete record of what's been done and why.
+* **Beads (`bd`)**: the working breakdown of a Linear issue: subtasks, the blockers between them, and follow-ups found along the way.
+  Link each top-level bead to its Linear issue with `--external-ref <Linear URL>`, and hang subtasks off it with `--parent`.
+  Mark mid-task finds with `--deps discovered-from:<id>`, and promote any that is a feature or bug in its own right to a Linear issue.
+  A change that is a single step needs only its Linear issue.
+
+Each fact lives in one tracker: a bead links to its Linear issue instead of copying it.
+Where the Beads blocks below say `bd` tracks *all* work, read that as all fine-grained work; Linear stays the top level.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:46cd31e7 -->
 ## Beads Issue Tracker
