@@ -414,6 +414,7 @@ async fn run_display<SPI, DC, BSY, RST>(
             humidity: humidity.avg(),
             lux: lux.avg(),
             watchdog_reset: state.was_reset_by_watchdog.load(Ordering::Relaxed),
+            pairing_qr: None,
         };
 
         display.render(&state).unwrap();

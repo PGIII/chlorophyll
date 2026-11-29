@@ -1,220 +1,303 @@
-//! This example tests the RP Pico 2 W onboard LED.
-//!
-//! It does not work with the RP Pico 2 board. See `blinky.rs`.
-
 #![no_std]
 #![no_main]
+#![recursion_limit = "256"]
 
-mod temp_humidity_sensor;
+use core::cell::RefCell;
+use core::mem::MaybeUninit;
+use core::pin::pin;
+use core::ptr::addr_of_mut;
+use core::sync::atomic::Ordering;
 
-use core::fmt::Write;
-use core::net::Ipv4Addr;
-use cyw43::JoinOptions;
-use cyw43_pio::{PioSpi, RM2_CLOCK_DIVIDER};
-use defmt::{self, info, println, unwrap, warn};
+use chlorophyll_firmware::display::run_display;
+use chlorophyll_firmware::matter::{
+    DEVICE_INFO, DiscoveryCapabilities, ENDPOINTS_LEN, SensorClusters, build_pairing_qr,
+    is_enrolled, sensor_endpoints, sensor_node,
+};
+use chlorophyll_firmware::sensors::run_i2c_sensors;
+use chlorophyll_firmware::state::{DeviceState, DisplaySignal};
+use chlorophyll_ui::display::{DisplayState, PairingQr};
+use cyw43::{Aligned, A4, aligned_bytes};
+use defmt::{info, unwrap, warn};
+#[cfg(feature = "persist")]
+use embassy_embedded_hal::adapter::BlockingAsync;
+use embassy_embedded_hal::shared_bus::blocking::i2c::I2cDevice;
 use embassy_executor::Spawner;
-use embassy_net::{
-    IpEndpoint, StackResources,
-    udp::{PacketMetadata, UdpSocket},
-};
-use embassy_rp::gpio::{Input, Level, Output};
-use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO0};
-use embassy_rp::pio::{InterruptHandler, Pio};
-use embassy_rp::spi;
-use embassy_rp::spi::{Blocking, Spi};
-use embassy_rp::{
-    bind_interrupts,
-    i2c::{self, InterruptHandler as I2CInterruptHandler},
-};
-use embassy_rp::{block::ImageDef, clocks::RoscRng};
+use embassy_rp::clocks::RoscRng;
+use embassy_rp::dma;
+#[cfg(feature = "persist")]
+use embassy_rp::flash::Flash;
+use embassy_rp::gpio::{Input, Level, Output, Pull};
+use embassy_rp::i2c;
+use embassy_rp::mode::{Async as RpAsync, Blocking as RpBlocking};
+use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0};
+use embassy_rp::pio::InterruptHandler;
+use embassy_rp::spi::{self, Spi};
+use embassy_rp::watchdog::{ResetReason, Watchdog};
+use embassy_rp::{Peri, bind_interrupts};
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Delay, Duration, Timer};
-use embedded_graphics::geometry::Point;
-use embedded_graphics::mono_font::MonoTextStyle;
-use embedded_graphics::mono_font::iso_8859_5::FONT_9X15_BOLD;
-use embedded_graphics::pixelcolor::BinaryColor;
-use embedded_graphics::prelude::*;
-use embedded_graphics::text::Text;
+use embedded_alloc::LlffHeap;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use heapless::String;
-use rand::RngCore;
-use ssd1680::driver::Ssd1680;
-use ssd1680::graphics::{Display, Display2in13, DisplayRotation};
-use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
+use panic_rtt_target as _;
+#[cfg(not(feature = "persist"))]
+use rs_matter_embassy::matter::persist::DummyKvBlobStore;
+#[cfg(feature = "persist")]
+use rs_matter_embassy::persist::SeqMapKvBlobStore;
+use rs_matter_embassy::enet::net::StaticPool;
+use rs_matter_embassy::matter::Matter;
+use rs_matter_embassy::matter::crypto::{Crypto, default_crypto};
+use rs_matter_embassy::matter::dm::endpoints::ROOT_ENDPOINT_ID;
+use rs_matter_embassy::matter::dm::{Async, EmptyHandler, Endpoint, Node};
+use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
+use rs_matter_embassy::rand::reseeding_csprng;
+use rs_matter_embassy::stack::MatterStack;
+use rs_matter_embassy::stack::wireless::BTP_BUMP_SIZE;
+use rs_matter_embassy::wireless::rp::RpWifiRadio;
+use rs_matter_embassy::wireless::{EmbassyWifi, EmbassyWifiNetwork};
+use static_cell::{ConstStaticCell, StaticCell};
 
-static_toml::static_toml! {
-    static CONFIG = include_toml!("config.toml");
+type I2c1Bus = Mutex<NoopRawMutex, RefCell<i2c::I2c<'static, RpBlocking>>>;
+type DisplaySpiDevice = ExclusiveDevice<Spi<'static, RpAsync>, Output<'static>, Delay>;
+
+static POOL: ConstStaticCell<StaticPool<{ cyw43::RX_BUF_SIZE }, 16, { cyw43::RX_BUF_ALIGN }>> =
+    ConstStaticCell::new(StaticPool::new());
+
+static DEVICE_STATE: DeviceState = DeviceState {
+    was_reset_by_watchdog: core::sync::atomic::AtomicBool::new(false),
+};
+static DISPLAY_SIGNAL: DisplaySignal = DisplaySignal::new();
+
+macro_rules! mk_static {
+    ($t:ty) => {{
+        static STATIC_CELL: static_cell::StaticCell<$t> = static_cell::StaticCell::new();
+        STATIC_CELL.uninit()
+    }};
+    ($t:ty, $val:expr) => {{
+        mk_static!($t).write($val)
+    }};
 }
-
-#[unsafe(link_section = ".start_block")]
-#[used]
-pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
-
-// Program metadata for `picotool info`.
-// This isn't needed, but it's recommended to have these minimal entries.
-#[unsafe(link_section = ".bi_entries")]
-#[used]
-pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
-    embassy_rp::binary_info::rp_program_name!(c"Blinky Example"),
-    embassy_rp::binary_info::rp_program_description!(
-        c"This example tests the RP Pico 2 W's onboard LED, connected to GPIO 0 of the cyw43 \
-        (WiFi chip) via PIO 0 over the SPI bus."
-    ),
-    embassy_rp::binary_info::rp_cargo_version!(),
-    embassy_rp::binary_info::rp_program_build_attribute!(),
-];
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
-    I2C1_IRQ => I2CInterruptHandler<I2C1>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>;
 });
 
+const BUMP_SIZE: usize = 49152 + BTP_BUMP_SIZE;
+const LOG_RINGBUF_SIZE: usize = 2048;
+
+#[cfg(feature = "persist")]
+const FLASH_SIZE: usize = 2 * 1024 * 1024;
+#[cfg(feature = "persist")]
+const MATTER_FLASH_START: u32 = 0x1F_0000;
+#[cfg(feature = "persist")]
+const MATTER_FLASH_END: u32 = 0x20_0000;
+
+#[global_allocator]
+static HEAP: LlffHeap = LlffHeap::empty();
+
+const ENDPOINTS: [Endpoint<'static>; ENDPOINTS_LEN] =
+    sensor_endpoints(MatterStack::<0, EmbassyWifiNetwork>::wifi_root_endpoint());
+const NODE: Node<'static> = sensor_node(&ENDPOINTS);
+
 #[embassy_executor::task]
-async fn cyw43_task(
-    runner: cyw43::Runner<'static, Output<'static>, PioSpi<'static, PIO0, 0, DMA_CH0>>,
-) -> ! {
-    runner.run().await
+async fn watchdog_task(mut watchdog: Watchdog<'static>) -> ! {
+    loop {
+        Timer::after(Duration::from_secs(2)).await;
+        watchdog.feed(Duration::from_secs(8));
+    }
 }
 
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'static>>) -> ! {
-    runner.run().await
+async fn sensor_task(
+    i2c_bus: &'static I2c1Bus,
+    clusters: &'static SensorClusters,
+    matter: &'static Matter<'static>,
+    pairing_qr: Option<PairingQr>,
+) {
+    let aht_i2c = I2cDevice::new(i2c_bus);
+    let tsl_i2c = I2cDevice::new(i2c_bus);
+
+    run_i2c_sensors(aht_i2c, tsl_i2c, Duration::from_secs(2), |snapshot| {
+        clusters.update(&snapshot);
+        let pairing_qr = if is_enrolled(matter) {
+            None
+        } else {
+            pairing_qr.clone()
+        };
+        DISPLAY_SIGNAL.signal(DisplayState {
+            temperature: snapshot.temperature,
+            humidity: snapshot.humidity,
+            lux: snapshot.visible_lux,
+            watchdog_reset: DEVICE_STATE.was_reset_by_watchdog.load(Ordering::Relaxed),
+            pairing_qr,
+        });
+    })
+    .await;
+}
+
+#[embassy_executor::task]
+async fn display_task(
+    spi_device: DisplaySpiDevice,
+    dc: Output<'static>,
+    busy: Input<'static>,
+    rst: Output<'static>,
+) {
+    run_display(spi_device, dc, busy, rst, &DISPLAY_SIGNAL).await;
+}
+
+struct DisplayPins {
+    spi0: Peri<'static, embassy_rp::peripherals::SPI0>,
+    rst: Peri<'static, embassy_rp::peripherals::PIN_0>,
+    busy: Peri<'static, embassy_rp::peripherals::PIN_1>,
+    clk: Peri<'static, embassy_rp::peripherals::PIN_2>,
+    mosi: Peri<'static, embassy_rp::peripherals::PIN_3>,
+    dc: Peri<'static, embassy_rp::peripherals::PIN_4>,
+    cs: Peri<'static, embassy_rp::peripherals::PIN_5>,
+    dma_ch2: Peri<'static, DMA_CH2>,
+}
+
+fn spawn_display(spawner: Spawner, pins: DisplayPins) {
+    let disp_spi = unwrap!(Spi::new_txonly(
+        pins.spi0,
+        pins.clk,
+        pins.mosi,
+        pins.dma_ch2,
+        Irqs,
+        spi::Config::default(),
+    ));
+    let disp_cs = Output::new(pins.cs, Level::High);
+    let disp_spi_device = ExclusiveDevice::new(disp_spi, disp_cs, Delay);
+    spawner.spawn(unwrap!(display_task(
+        disp_spi_device,
+        Output::new(pins.dc, Level::Low),
+        Input::new(pins.busy, Pull::Up),
+        Output::new(pins.rst, Level::Low),
+    )));
 }
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    {
+        const HEAP_SIZE: usize = 8192;
+        static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
+        unsafe { HEAP.init(addr_of_mut!(HEAP_MEM) as usize, HEAP_SIZE) }
+    }
+
     let p = embassy_rp::init(Default::default());
-    let mut rng = RoscRng;
-    let fw = include_bytes!("../cyw43-firmware/43439A0.bin");
-    let clm = include_bytes!("../cyw43-firmware/43439A0_clm.bin");
 
-    // To make flashing faster for development, you may want to flash the firmwares independently
-    // at hardcoded addresses, instead of baking them into the program with `include_bytes!`:
-    //     probe-rs download ../../cyw43-firmware/43439A0.bin --binary-format bin --chip RP2040 --base-address 0x10100000
-    //     probe-rs download ../../cyw43-firmware/43439A0_clm.bin --binary-format bin --chip RP2040 --base-address 0x10140000
-    //let fw = unsafe { core::slice::from_raw_parts(0x10100000 as *const u8, 230321) };
-    //let clm = unsafe { core::slice::from_raw_parts(0x10140000 as *const u8, 4752) };
+    rtt_target::rtt_init_defmt!(rtt_target::ChannelMode::NoBlockSkip, LOG_RINGBUF_SIZE);
+    info!("Starting Chlorophyll Matter firmware...");
 
-    let pwr = Output::new(p.PIN_23, Level::Low);
-    let cs = Output::new(p.PIN_25, Level::High);
-    let mut pio = Pio::new(p.PIO0, Irqs);
-    let spi = PioSpi::new(
-        &mut pio.common,
-        pio.sm0,
-        RM2_CLOCK_DIVIDER,
-        pio.irq0,
-        cs,
-        p.PIN_24,
-        p.PIN_29,
-        p.DMA_CH0,
+    let mut watchdog = Watchdog::new(p.WATCHDOG);
+    let was_reset = watchdog
+        .reset_reason()
+        .is_some_and(|r| r == ResetReason::TimedOut);
+    DEVICE_STATE
+        .was_reset_by_watchdog
+        .store(was_reset, Ordering::Relaxed);
+    if was_reset {
+        warn!("Watchdog reset detected");
+    }
+    watchdog.start(Duration::from_secs(8));
+    spawner.spawn(unwrap!(watchdog_task(watchdog)));
+
+    let fw: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/43439A0.bin"));
+    let clm: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/43439A0_clm.bin"));
+    let btfw: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/43439A0_btfw.bin"));
+    let nvram: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/nvram_rp2040.bin"));
+
+    let stack: &'static MatterStack<BUMP_SIZE, EmbassyWifiNetwork> =
+        mk_static!(MatterStack<BUMP_SIZE, EmbassyWifiNetwork>).init_with(MatterStack::init(
+            &DEVICE_INFO,
+            rs_matter_embassy::matter::dm::devices::test::TEST_DEV_COMM,
+            &rs_matter_embassy::matter::dm::devices::test::TEST_DEV_ATT,
+        ));
+
+    let crypto = default_crypto(
+        reseeding_csprng(RoscRng, 1000).unwrap(),
+        rs_matter_embassy::matter::dm::devices::test::DAC_PRIVKEY,
+    );
+    let mut weak_rand = crypto.weak_rand().unwrap();
+
+    let clusters: &'static SensorClusters = mk_static!(SensorClusters, SensorClusters::new(&mut weak_rand));
+
+    let root = EmptyHandler.chain(
+        |e, _| e == ROOT_ENDPOINT_ID,
+        Async(MatterStack::<0, EmbassyWifiNetwork>::root_handler(
+            stack.matter(),
+            &(),
+            &mut weak_rand,
+        )),
+    );
+    let handler = clusters.chain(root, &mut weak_rand);
+
+    let i2c = i2c::I2c::new_blocking(p.I2C1, p.PIN_15, p.PIN_14, i2c::Config::default());
+    static I2C_BUS: StaticCell<I2c1Bus> = StaticCell::new();
+    let i2c_bus = I2C_BUS.init(Mutex::new(RefCell::new(i2c)));
+
+    spawn_display(
+        spawner,
+        DisplayPins {
+            spi0: p.SPI0,
+            rst: p.PIN_0,
+            busy: p.PIN_1,
+            clk: p.PIN_2,
+            mosi: p.PIN_3,
+            dc: p.PIN_4,
+            cs: p.PIN_5,
+            dma_ch2: p.DMA_CH2,
+        },
     );
 
-    static STATE: StaticCell<cyw43::State> = StaticCell::new();
-    let state = STATE.init(cyw43::State::new());
-    let (net_device, mut control, runner) = cyw43::new(state, pwr, spi, fw).await;
-    defmt::unwrap!(spawner.spawn(cyw43_task(runner)));
+    #[cfg(feature = "persist")]
+    let mut store = {
+        let flash = Flash::<RpBlocking, FLASH_SIZE>::new_blocking(p.FLASH);
+        SeqMapKvBlobStore::new(BlockingAsync::new(flash), MATTER_FLASH_START..MATTER_FLASH_END)
+    };
+    #[cfg(not(feature = "persist"))]
+    let mut store = DummyKvBlobStore;
 
-    control.init(clm).await;
-    control
-        .set_power_management(cyw43::PowerManagementMode::PowerSave)
-        .await;
+    stack.startup(&crypto, &mut store).await.unwrap();
 
-    let net_config = embassy_net::Config::dhcpv4(Default::default());
-    let seed = rng.next_u64();
-
-    info!("Setting up Network");
-    static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
-    let (stack, runner) = embassy_net::new(
-        net_device,
-        net_config,
-        RESOURCES.init(StackResources::new()),
-        seed,
-    );
-    unwrap!(spawner.spawn(net_task(runner)));
-    loop {
-        match control
-            .join(
-                CONFIG.wifi.ssid,
-                JoinOptions::new(CONFIG.wifi.password.as_bytes()),
-            )
-            .await
-        {
-            Ok(_) => break,
-            Err(err) => {
-                info!("join failed with status={}", err.status);
-            }
-        }
+    let pairing_qr = build_pairing_qr(stack.matter(), DiscoveryCapabilities::BLE);
+    if !is_enrolled(stack.matter())
+        && let Some(qr) = pairing_qr.clone()
+    {
+        DISPLAY_SIGNAL.signal(DisplayState {
+            temperature: None,
+            humidity: None,
+            lux: None,
+            watchdog_reset: was_reset,
+            pairing_qr: Some(qr),
+        });
     }
 
-    // Wait for DHCP, not necessary when using static IP
-    info!("waiting for DHCP...");
-    while !stack.is_config_up() {
-        Timer::after_millis(100).await;
-    }
-    info!("DHCP is now up!");
-    let multicast_addr = Ipv4Addr::new(239, 0, 0, 1);
-    stack.join_multicast_group(multicast_addr).unwrap();
+    spawner.spawn(unwrap!(sensor_task(
+        i2c_bus,
+        clusters,
+        stack.matter(),
+        pairing_qr
+    )));
 
-    info!("Building display");
-    let spi = p.SPI0;
-    let rst = Output::new(p.PIN_0, Level::Low);
-    let dc = Output::new(p.PIN_4, Level::Low);
-    let busy = Input::new(p.PIN_1, embassy_rp::gpio::Pull::Up);
-    let sclk = p.PIN_2;
-    let mosi = p.PIN_3;
-    let cs = Output::new(p.PIN_5, Level::High);
+    let kv = stack.matter().kv(store);
 
-    let spi: Spi<'_, _, Blocking> =
-        Spi::new_blocking_txonly(spi, sclk, mosi, spi::Config::default());
+    let matter = pin!(stack.run_wifi(
+        EmbassyWifi::new(
+            RpWifiRadio::new(
+                p.PIN_23, p.PIN_25, p.PIN_24, p.PIN_29, p.DMA_CH0, p.DMA_CH1, p.PIO0, Irqs, fw,
+                clm, btfw, nvram,
+            ),
+            POOL.take(),
+            crypto.rand().unwrap(),
+            true,
+            stack,
+        ),
+        &crypto,
+        (NODE, handler),
+        kv,
+        (),
+    ));
 
-    let spi_device = ExclusiveDevice::new(spi, cs, Delay);
-    let disp_interface = display_interface_spi::SPIInterface::new(spi_device, dc);
-    let mut delay = Delay;
-    let mut ssd1680 = Ssd1680::new(disp_interface, busy, rst, &mut delay).unwrap();
-    ssd1680.clear_bw_frame().unwrap();
-    let mut display_bw = Display2in13::bw();
-    display_bw.set_rotation(DisplayRotation::Rotate270);
-    println!("drawing display");
-    // background fill
-    display_bw
-        .fill_solid(&display_bw.bounding_box(), BinaryColor::On)
-        .unwrap();
-
-    info!("set up i2c ");
-    let sda = p.PIN_14;
-    let scl = p.PIN_15;
-    let i2c = i2c::I2c::new_async(p.I2C1, scl, sda, Irqs, i2c::Config::default());
-    let timer = &mut Delay;
-    let mut aht20_uninit = aht20_driver::AHT20::new(i2c, aht20_driver::SENSOR_ADDRESS);
-    let mut aht20 = aht20_uninit.init(timer).unwrap();
-
-    let delay = Duration::from_millis(5000);
-
-    loop {
-        control.gpio_set(0, true).await;
-        Timer::after(delay).await;
-        let measure = aht20.measure(timer).unwrap();
-        let mut msg: String<200> = String::new();
-        write!(
-            msg,
-            "{:.2}F {:.2}%",
-            measure.temperature * 9.0 / 5.0 + 32.0,
-            measure.humidity
-        )
-        .unwrap();
-        display_bw
-            .fill_solid(&display_bw.bounding_box(), BinaryColor::On)
-            .unwrap();
-        Text::new(
-            &msg,
-            Point::new(5, 10),
-            MonoTextStyle::new(&FONT_9X15_BOLD, BinaryColor::Off),
-        )
-        .draw(&mut display_bw)
-        .unwrap();
-        ssd1680.update_bw_frame(display_bw.buffer()).unwrap();
-        ssd1680.display_frame(timer).unwrap();
-        control.gpio_set(0, false).await;
-        Timer::after(delay).await;
-    }
+    unwrap!(matter.await);
 }

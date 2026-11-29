@@ -9,6 +9,7 @@ members = [
 exclude = [
     "pico_2w",
     "pico_2w_matter",
+    "chlorophyll-firmware",
     "chlorophyll-ui",
     "chlorophyll-sensor-lib",
     "ssd1680",

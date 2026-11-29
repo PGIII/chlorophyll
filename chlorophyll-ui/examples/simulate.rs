@@ -16,6 +16,7 @@ fn main() {
         humidity: Some(RelativeHumidity::new(45.12)),
         lux: Some(Lux::new(847.3)),
         watchdog_reset: false,
+        pairing_qr: None,
     };
 
     display.render(&state).unwrap();
