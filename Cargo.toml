@@ -7,11 +7,9 @@ members = [
     "tui-client",
 ]
 exclude = [
-    "pico_2w",
     "pico_2w_matter",
     "chlorophyll-firmware",
     "chlorophyll-ui",
-    "chlorophyll-sensor-lib",
     "ssd1680",
     "rs-matter-embassy",
     "dioxus_client",
