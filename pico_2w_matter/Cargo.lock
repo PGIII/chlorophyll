@@ -535,6 +535,7 @@ dependencies = [
  "chlorophyll-protocol",
  "chlorophyll-ui",
  "defmt 1.0.1",
+ "embassy-futures 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "embassy-sync 0.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "embassy-time",
  "embedded-hal 1.0.0",

@@ -15,7 +15,6 @@ use rs_matter::{
         Async, AsyncHandler, ChainedHandler, Cluster, Dataver, Endpoint, HandlerContext, Node,
         ReadContext,
         clusters::{
-            basic_info::BasicInfoConfig,
             decl::{
                 illuminance_measurement, relative_humidity_measurement, temperature_measurement,
             },
@@ -35,6 +34,7 @@ use rs_matter::{
     with,
 };
 
+pub use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 pub use rs_matter::pairing::DiscoveryCapabilities;
 
 use crate::state::SensorSnapshot;
@@ -67,6 +67,14 @@ pub const DEVICE_INFO: BasicInfoConfig<'static> = BasicInfoConfig {
     sw_ver_str: "0.1.0",
     ..TEST_DEV_DET
 };
+
+#[must_use]
+pub const fn device_info(serial_no: &'static str) -> BasicInfoConfig<'static> {
+    BasicInfoConfig {
+        serial_no,
+        ..DEVICE_INFO
+    }
+}
 
 #[must_use]
 pub const fn sensor_endpoints(root_endpoint: Endpoint<'static>) -> [Endpoint<'static>; ENDPOINTS_LEN] {
@@ -496,6 +504,16 @@ mod tests {
         assert!(!qr.module(1, 1));
         assert!(qr.module(2, 2));
         assert!(!qr.module(7, 0));
+    }
+
+    #[test]
+    fn custom_serial_number_encodes_pairing_qr() {
+        let info = device_info("0123456789ABCDEF");
+        assert_eq!(info.serial_no, "0123456789ABCDEF");
+        let dev_comm = TEST_DEV_COMM;
+        let comm_data = dev_comm.passcode().unwrap();
+        let qr = encode_pairing_qr(&info, comm_data, DiscoveryCapabilities::BLE).unwrap();
+        assert_eq!(qr.size(), 29);
     }
 
     #[test]

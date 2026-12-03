@@ -20,6 +20,7 @@ ssd1680 = { path = "../ssd1680", features = ["async"] }
 aht20-driver = { version = "2.0.0", default-features = false }
 tsl2591-eh-driver = "0.5.1"
 rs-matter = { version = "0.5", default-features = false }
+embassy-futures = "0.1"
 embassy-sync = "0.8"
 embassy-time = "0.5"
 embedded-hal = "1.0"

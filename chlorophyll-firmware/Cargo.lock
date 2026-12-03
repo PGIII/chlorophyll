@@ -341,6 +341,7 @@ dependencies = [
  "chlorophyll-protocol",
  "chlorophyll-ui",
  "defmt",
+ "embassy-futures",
  "embassy-sync",
  "embassy-time",
  "embedded-hal 1.0.0",

@@ -10,8 +10,8 @@ use core::sync::atomic::Ordering;
 
 use chlorophyll_firmware::display::run_display;
 use chlorophyll_firmware::matter::{
-    DEVICE_INFO, DiscoveryCapabilities, ENDPOINTS_LEN, SensorClusters, build_pairing_qr,
-    is_enrolled, sensor_endpoints, sensor_node,
+    BasicInfoConfig, DiscoveryCapabilities, ENDPOINTS_LEN, SensorClusters, build_pairing_qr,
+    device_info, is_enrolled, sensor_endpoints, sensor_node,
 };
 use chlorophyll_firmware::sensors::run_i2c_sensors;
 use chlorophyll_firmware::state::{DeviceState, DisplaySignal};
@@ -26,17 +26,17 @@ use embassy_rp::clocks::RoscRng;
 use embassy_rp::dma;
 #[cfg(feature = "persist")]
 use embassy_rp::flash::Flash;
-use embassy_rp::gpio::{Input, Level, Output, Pull};
+use embassy_rp::gpio::{Input, Level, Output, OutputOpenDrain, Pull};
 use embassy_rp::i2c;
 use embassy_rp::mode::{Async as RpAsync, Blocking as RpBlocking};
-use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0};
+use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIN_14, PIN_15, PIO0};
 use embassy_rp::pio::InterruptHandler;
 use embassy_rp::spi::{self, Spi};
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_rp::{Peri, bind_interrupts};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_time::{Delay, Duration, Timer};
+use embassy_time::{Delay, Duration, Timer, block_for};
 use embedded_alloc::LlffHeap;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_rtt_target as _;
@@ -108,6 +108,38 @@ async fn watchdog_task(mut watchdog: Watchdog<'static>) -> ! {
     }
 }
 
+fn recover_i2c_bus(scl: &mut Peri<'static, PIN_15>, sda: &mut Peri<'static, PIN_14>) {
+    let mut scl_pin = OutputOpenDrain::new(scl.reborrow(), Level::High);
+    let mut sda_pin = OutputOpenDrain::new(sda.reborrow(), Level::High);
+    scl_pin.set_pullup(true);
+    sda_pin.set_pullup(true);
+    block_for(Duration::from_micros(10));
+
+    if sda_pin.is_low() {
+        warn!("I2C1 SDA stuck low at boot; clocking bus recovery pulses");
+        for _ in 0..9 {
+            if sda_pin.is_high() {
+                break;
+            }
+            scl_pin.set_low();
+            block_for(Duration::from_micros(10));
+            scl_pin.set_high();
+            block_for(Duration::from_micros(10));
+        }
+
+        // Emit STOP condition to release any target expecting end-of-frame.
+        scl_pin.set_low();
+        block_for(Duration::from_micros(10));
+        sda_pin.set_low();
+        block_for(Duration::from_micros(10));
+        scl_pin.set_high();
+        block_for(Duration::from_micros(10));
+        sda_pin.set_high();
+        block_for(Duration::from_micros(10));
+        info!("I2C1 bus recovery done (sda_high={})", sda_pin.is_high());
+    }
+}
+
 #[embassy_executor::task]
 async fn sensor_task(
     i2c_bus: &'static I2c1Bus,
@@ -115,24 +147,27 @@ async fn sensor_task(
     matter: &'static Matter<'static>,
     pairing_qr: Option<PairingQr>,
 ) {
-    let aht_i2c = I2cDevice::new(i2c_bus);
-    let tsl_i2c = I2cDevice::new(i2c_bus);
-
-    run_i2c_sensors(aht_i2c, tsl_i2c, Duration::from_secs(2), |snapshot| {
-        clusters.update(&snapshot);
-        let pairing_qr = if is_enrolled(matter) {
-            None
-        } else {
-            pairing_qr.clone()
-        };
-        DISPLAY_SIGNAL.signal(DisplayState {
-            temperature: snapshot.temperature,
-            humidity: snapshot.humidity,
-            lux: snapshot.visible_lux,
-            watchdog_reset: DEVICE_STATE.was_reset_by_watchdog.load(Ordering::Relaxed),
-            pairing_qr,
-        });
-    })
+    run_i2c_sensors(
+        || I2cDevice::new(i2c_bus),
+        || I2cDevice::new(i2c_bus),
+        Duration::from_secs(2),
+        Duration::from_secs(10),
+        |snapshot| {
+            clusters.update(&snapshot);
+            let pairing_qr = if is_enrolled(matter) {
+                None
+            } else {
+                pairing_qr.clone()
+            };
+            DISPLAY_SIGNAL.signal(DisplayState {
+                temperature: snapshot.temperature,
+                humidity: snapshot.humidity,
+                lux: snapshot.visible_lux,
+                watchdog_reset: DEVICE_STATE.was_reset_by_watchdog.load(Ordering::Relaxed),
+                pairing_qr,
+            });
+        },
+    )
     .await;
 }
 
@@ -207,9 +242,14 @@ async fn main(spawner: Spawner) {
     let btfw: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/43439A0_btfw.bin"));
     let nvram: Option<&Aligned<A4, [u8]>> = Some(aligned_bytes!("../cyw43-firmware/nvram_rp2040.bin"));
 
+    let serial_no = embassy_rp::uid::uid_hex();
+    info!("Device serial number: {}", serial_no);
+    let dev_info: &'static BasicInfoConfig<'static> =
+        mk_static!(BasicInfoConfig<'static>, device_info(serial_no));
+
     let stack: &'static MatterStack<BUMP_SIZE, EmbassyWifiNetwork> =
         mk_static!(MatterStack<BUMP_SIZE, EmbassyWifiNetwork>).init_with(MatterStack::init(
-            &DEVICE_INFO,
+            dev_info,
             rs_matter_embassy::matter::dm::devices::test::TEST_DEV_COMM,
             &rs_matter_embassy::matter::dm::devices::test::TEST_DEV_ATT,
         ));
@@ -232,7 +272,12 @@ async fn main(spawner: Spawner) {
     );
     let handler = clusters.chain(root, &mut weak_rand);
 
-    let i2c = i2c::I2c::new_blocking(p.I2C1, p.PIN_15, p.PIN_14, i2c::Config::default());
+    let mut scl = p.PIN_15;
+    let mut sda = p.PIN_14;
+    recover_i2c_bus(&mut scl, &mut sda);
+    let mut i2c_cfg = i2c::Config::default();
+    i2c_cfg.timeout = Duration::from_millis(200);
+    let i2c = i2c::I2c::new_blocking(p.I2C1, scl, sda, i2c_cfg);
     static I2C_BUS: StaticCell<I2c1Bus> = StaticCell::new();
     let i2c_bus = I2C_BUS.init(Mutex::new(RefCell::new(i2c)));
 
