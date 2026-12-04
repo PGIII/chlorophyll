@@ -22,6 +22,7 @@ incremental = false
 overflow-checks = false
 
 [patch.crates-io]
+rs-matter = { git = "https://github.com/project-chip/rs-matter" }
 embassy-net = { git = "https://github.com/embassy-rs/embassy" }
 embassy-net-driver-channel = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time = { git = "https://github.com/embassy-rs/embassy" }
